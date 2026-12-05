@@ -1,0 +1,6 @@
+New Phase14 source asset: vLLM csrc/cuda_vec_utils.cuh
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+Source: https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/csrc/cuda_vec_utils.cuh
+Source SHA256: 318ef92e7388b9ae7c402393c11864d4ee0d30d28a5ca265bd9076bc5497669b
+The registered source closure copies cast_to_float2 and cast_to_packed value helpers. Original source retains its notice; extracted helper copies and generated fusion artifacts are covered by this derivation notice and the accompanying vLLM Apache-2.0 license.

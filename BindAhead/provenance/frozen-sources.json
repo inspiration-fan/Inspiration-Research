@@ -1,0 +1,72 @@
+{
+  "schema": "bindahead.portable-source-inventory.v1",
+  "frozen_dependencies": [
+    {
+      "path": "experiments/compile_provider_fusion.py",
+      "sha256": "9aac4717c533b6f6c7f12d71e393d634e6e46037cf2059bb3d22eeb4bb27ee8a"
+    },
+    {
+      "path": "experiments/provider_binding.py",
+      "sha256": "a458f6e746015e102cbdd0546b1e5e3d5bbd7fff745d47cba9bd67a4395edb81"
+    },
+    {
+      "path": "experiments/phase14_fusion_adapter.cpp.in",
+      "sha256": "f469aaaa4978b81c1dea1a09e611ac02029703f0ac10483745bcbd59c54be161"
+    },
+    {
+      "path": "experiments/phase14_build_fusion_adapter.py",
+      "sha256": "85e4de6c99e4f0d1edec3502786202ea59c73e19662d1e924d461938a38ac8c2"
+    },
+    {
+      "path": "experiments/phase14_fusion_adapter.py",
+      "sha256": "f60804dd07270400333047d1d6610506caf995154f13e9752ebd00469b5d728b"
+    },
+    {
+      "path": "examples/manual.cu",
+      "sha256": "3bb0a5b1f8aa25b3239de65eb0775602458718b8b64a47c44c1a1cbab7fc4301"
+    },
+    {
+      "path": "vendor/vllm/activation_kernels.cu",
+      "sha256": "2b3bbbcf0067d297c1a25f0652b015239c2a926e2b6624ca093db0b8f49aaf31"
+    },
+    {
+      "path": "vendor/vllm/cuda_vec_utils.cuh",
+      "sha256": "318ef92e7388b9ae7c402393c11864d4ee0d30d28a5ca265bd9076bc5497669b"
+    },
+    {
+      "path": "consumer/group128.cu",
+      "sha256": "92cc7848a4983600846f98dddb53ad3e022d07fcccc9c83eda07a9ed44184d67"
+    },
+    {
+      "path": "licenses/Apache-2.0.txt",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "path": "licenses/vllm-helper-NOTICE.txt",
+      "sha256": "e5be3cffe236d1efb89064baa28a6289e8254781f46dc338789e09a6b8282ea2"
+    },
+    {
+      "path": "licenses/consumer-NOTICE.txt",
+      "sha256": "75590224943dac23a43d89f56f6b0d73d3eaa1a926bd1aa78a6e3f3cad9e9a00"
+    }
+  ],
+  "registrations": {
+    "silu": {
+      "registration_sha256": "c49d69ee1ea8622a9eac7db8f4f7ed7706608ee656aef53e43f164553a26caed",
+      "emitted_source_sha256": {
+        "generated": "8aba59f5548638589a5d9cb142cdf2b6c1636c945a318ad39cb908afe25a72d2",
+        "producer": "988b0d31e9ff53b55c23c381ccecea86561dbba2266e28f53d6a8bb9eba97044",
+        "consumer": "852d5497e93042b329f34bb2be8fe53c6a05ba2fec1f3c8ddf1d67330b523061"
+      }
+    },
+    "gelu_tanh": {
+      "registration_sha256": "a4f8b845f2151495cee992c5fbf4ab98570bd633fe0c2e5bac294eeda2896a14",
+      "emitted_source_sha256": {
+        "generated": "c3341f4e1c609f1da47d67682d5cb11823bedd6af5136078a8419cc373ad3f07",
+        "producer": "09dd63c7c13d41389f2966e8d34ae72c17933ba6c12063aa6be15762ebb0053a",
+        "consumer": "852d5497e93042b329f34bb2be8fe53c6a05ba2fec1f3c8ddf1d67330b523061"
+      }
+    }
+  },
+  "upstream_vllm_commit": "62d4bc3c7e33b1b6c906e233e6af2d3506c482ca"
+}

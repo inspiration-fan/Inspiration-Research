@@ -1,0 +1,222 @@
+// Generic Phase14 numerical-fusion integration. No producer arithmetic here.
+// Installed reference calls bypass this adapter. All candidate arms share it.
+#include <ATen/ATen.h>
+#include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <torch/library.h>
+#include <cuda.h>
+#include <cuda_runtime_api.h>
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+#include <unistd.h>
+
+using at::Tensor;
+struct Artifact {const char* path; const char* entry;};
+struct Variant {
+  const char* id;
+  int64_t k, fan_in, min_rows, max_rows;
+  int producer, consumer, manual, generated;
+};
+@TABLES@
+static constexpr int block_threads = 128;
+static constexpr int group_width = 128;
+static constexpr int row_alignment = 4;
+static constexpr int grid_sms_multiplier = 8;
+static const std::string process_mode = [] {
+  const char* p = std::getenv("BINDAHEAD_FUSION14_MODE");
+  return std::string(p ? p : "unset");
+}();
+static const std::string log_directory = [] {
+  const char* p = std::getenv("BINDAHEAD_PROVIDER_LOG");
+  return std::string(p ? p : "");
+}();
+
+static void checked(CUresult rc) {
+  if (rc == CUDA_SUCCESS) return;
+  const char* message = nullptr;
+  cuGetErrorString(rc, &message);
+  TORCH_CHECK(false, "Phase14 CUDA driver error ", int(rc), ": ",
+              message ? message : "unknown");
+}
+struct DeviceArtifacts {
+  std::mutex mutex;
+  std::atomic<bool> ready{false};
+  std::vector<CUmodule> modules;
+  std::vector<CUfunction> functions;
+};
+static DeviceArtifacts& device_artifacts(int device) {
+  static std::vector<std::unique_ptr<DeviceArtifacts>> states = [] {
+    int count = 0;
+    C10_CUDA_CHECK(cudaGetDeviceCount(&count));
+    std::vector<std::unique_ptr<DeviceArtifacts>> result;
+    for (int i = 0; i < count; ++i)
+      result.emplace_back(std::make_unique<DeviceArtifacts>());
+    return result;
+  }();
+  TORCH_CHECK(device >= 0 && size_t(device) < states.size(), "Invalid CUDA device");
+  return *states.at(device);
+}
+static void prepare_current(int device) {
+  auto& state = device_artifacts(device);
+  if (state.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard<std::mutex> lock(state.mutex);
+  if (state.ready.load(std::memory_order_relaxed)) return;
+  cudaStreamCaptureStatus capture;
+  C10_CUDA_CHECK(cudaStreamIsCapturing(
+      at::cuda::getCurrentCUDAStream(device).stream(), &capture));
+  TORCH_CHECK(capture == cudaStreamCaptureStatusNone,
+              "Phase14 artifacts must be prepared eagerly before graph capture");
+  const size_t count = sizeof(artifacts) / sizeof(artifacts[0]);
+  state.modules.resize(count, nullptr);
+  state.functions.resize(count, nullptr);
+  for (size_t i = 0; i < count; ++i) {
+    // A partial failed preparation remains a failure; existing modules are kept.
+    if (!state.modules[i]) checked(cuModuleLoad(&state.modules[i], artifacts[i].path));
+    if (!state.functions[i])
+      checked(cuModuleGetFunction(&state.functions[i], state.modules[i], artifacts[i].entry));
+  }
+  state.ready.store(true, std::memory_order_release);
+}
+void prepare(const Tensor& reference) {
+  TORCH_CHECK(reference.is_cuda(), "Preparation requires a CUDA reference tensor");
+  const c10::cuda::CUDAGuard guard(reference.device());
+  prepare_current(reference.get_device());
+}
+
+struct Extent {uintptr_t begin, end;};
+static Extent extent(const Tensor& tensor) {
+  const uintptr_t begin = reinterpret_cast<uintptr_t>(tensor.data_ptr());
+  const uint64_t bytes = uint64_t(tensor.numel()) * tensor.element_size();
+  TORCH_CHECK(bytes <= std::numeric_limits<uintptr_t>::max() - begin,
+              "Tensor byte range overflow");
+  return {begin, begin + uintptr_t(bytes)};
+}
+static bool overlaps(const Extent& a, const Extent& b) {
+  return a.begin < b.end && b.begin < a.end;
+}
+static const Variant& validate(const Tensor& input, const Tensor& intermediate,
+                               const Tensor& q, const Tensor& scale) {
+  TORCH_CHECK(input.is_cuda() && input.dim() == 2 && input.is_contiguous() &&
+              input.scalar_type() == at::kBFloat16, "Invalid producer input");
+  TORCH_CHECK(intermediate.is_cuda() && intermediate.device() == input.device() &&
+              intermediate.dim() == 2 && intermediate.is_contiguous() &&
+              intermediate.scalar_type() == at::kBFloat16, "Invalid BF16 intermediate");
+  const int64_t m = intermediate.size(0), k = intermediate.size(1);
+  TORCH_CHECK(m > 0 && k > 0 && k % group_width == 0,
+              "Invalid producer-output dimensions");
+  TORCH_CHECK(input.size(0) == m, "Input/intermediate row mismatch");
+  const Variant* variant = nullptr;
+  for (const auto& v : variants)
+    if (v.k == k && input.size(1) == v.fan_in * k &&
+        m >= v.min_rows && m <= v.max_rows) {
+      TORCH_CHECK(!variant, "Ambiguous registered variant");
+      variant = &v;
+    }
+  TORCH_CHECK(variant, "Unregistered producer layout/width/row domain");
+  TORCH_CHECK(q.is_cuda() && q.device() == input.device() && q.dim() == 2 &&
+              q.size(0) == m && q.size(1) == k && q.is_contiguous() &&
+              q.scalar_type() == at::kFloat8_e4m3fn, "Invalid FP8 output");
+  const int64_t aligned_m = ((m + row_alignment - 1) / row_alignment) * row_alignment;
+  TORCH_CHECK(scale.is_cuda() && scale.device() == input.device() && scale.dim() == 2 &&
+              scale.size(0) == k / group_width && scale.size(1) == aligned_m &&
+              scale.is_contiguous() && scale.scalar_type() == at::kFloat,
+              "Invalid complete padded transposed scale backing");
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(input.data_ptr()) % 4 == 0 &&
+              reinterpret_cast<uintptr_t>(intermediate.data_ptr()) % 4 == 0 &&
+              reinterpret_cast<uintptr_t>(q.data_ptr()) % 2 == 0 &&
+              reinterpret_cast<uintptr_t>(scale.data_ptr()) % 4 == 0,
+              "Packed producer/consumer alignment contract failed");
+  const Extent ranges[] = {extent(input), extent(intermediate), extent(q), extent(scale)};
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < i; ++j)
+      TORCH_CHECK(!overlaps(ranges[i], ranges[j]), "Aliasing outside frozen contract");
+  return *variant;
+}
+static void log_selection(const Variant& v, int64_t m, const std::string& mode,
+                          unsigned grid, cudaStream_t stream) {
+  if (log_directory.empty()) return;
+  cudaStreamCaptureStatus capture;
+  C10_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+  const bool capturing = capture != cudaStreamCaptureStatusNone;
+  const std::string key = std::string(v.id) + ":" + std::to_string(m) + ":" +
+                          mode + ":" + std::to_string(int(capturing));
+  static std::mutex mutex;
+  static std::set<std::string> seen;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!seen.insert(key).second) return;
+  std::ofstream f(log_directory + "/fusion14-" + std::to_string(getpid()) + ".jsonl",
+                  std::ios::app);
+  TORCH_CHECK(f.good(), "Cannot open Phase14 provider provenance log");
+  f << "{\"variant\":\"" << v.id << "\",\"rows\":" << m << ",\"hidden\":" << v.k
+    << ",\"fan_in\":" << v.fan_in << ",\"mode\":\"" << mode << "\",\"grid\":" << grid
+    << ",\"block\":" << block_threads << ",\"capturing\":" << (capturing ? "true" : "false")
+    << ",\"producer_artifact\":" << v.producer << ",\"consumer_artifact\":" << v.consumer
+    << ",\"manual_artifact\":" << v.manual << ",\"generated_artifact\":" << v.generated
+    << ",\"input_manifest_sha256\":\"" << input_manifest_sha256 << "\"}\n";
+}
+static void dispatch(const Tensor& input, const Tensor& intermediate,
+                     const Tensor& q, const Tensor& scale, const std::string& mode) {
+  TORCH_CHECK(mode == "materialized" || mode == "manual" || mode == "generated",
+              "Unknown Phase14 candidate mode; installed arm bypasses this op");
+  const Variant& variant = validate(input, intermediate, q, scale);
+  const c10::cuda::CUDAGuard device_guard(input.device());
+  const int device = input.get_device();
+  const int64_t m64 = intermediate.size(0), k64 = intermediate.size(1);
+  TORCH_CHECK(m64 <= std::numeric_limits<int32_t>::max() &&
+              k64 <= std::numeric_limits<int32_t>::max(), "Scalar ABI range exceeded");
+  const int64_t groups = m64 * (k64 / group_width);
+  const int sms = at::cuda::getDeviceProperties(device)->multiProcessorCount;
+  const unsigned grid = unsigned(std::min<int64_t>(int64_t(sms) * grid_sms_multiplier,
+                           (groups + block_threads / 32 - 1) / (block_threads / 32)));
+  TORCH_CHECK(groups + int64_t(grid) * (block_threads / 32) < (int64_t(1) << 32),
+              "Consumer uint32 index range contract failed");
+  prepare_current(device);
+  const auto& functions = device_artifacts(device).functions;
+  cudaStream_t stream = at::cuda::getCurrentCUDAStream(device).stream();
+  int32_t k = int32_t(k64), m = int32_t(m64);
+  void* ip = input.data_ptr();
+  void* tp = intermediate.data_ptr();
+  void* qp = q.data_ptr();
+  void* sp = scale.data_ptr();
+  if (mode == "materialized") {
+    void* producer_args[] = {&tp, &ip, &k, &m};
+    checked(cuLaunchKernel(functions.at(variant.producer), grid, 1, 1,
+                          block_threads, 1, 1, 0, stream, producer_args, nullptr));
+    void* consumer_args[] = {&qp, &sp, &tp, &k, &m};
+    checked(cuLaunchKernel(functions.at(variant.consumer), grid, 1, 1,
+                          block_threads, 1, 1, 0, stream, consumer_args, nullptr));
+  } else {
+    const int selected = mode == "manual" ? variant.manual : variant.generated;
+    void* fused_args[] = {&qp, &sp, &ip, &k, &m};
+    checked(cuLaunchKernel(functions.at(selected), grid, 1, 1,
+                          block_threads, 1, 1, 0, stream, fused_args, nullptr));
+  }
+  log_selection(variant, m64, mode, grid, stream);
+}
+void run(const Tensor& input, const Tensor& intermediate,
+         const Tensor& q, const Tensor& scale) {
+  dispatch(input, intermediate, q, scale, process_mode);
+}
+void run_mode(const Tensor& input, const Tensor& intermediate,
+              const Tensor& q, const Tensor& scale, const std::string& mode) {
+  dispatch(input, intermediate, q, scale, mode);
+}
+TORCH_LIBRARY(bindahead_fusion14, m) {
+  m.def("prepare(Tensor reference) -> ()");
+  m.def("run(Tensor input, Tensor(a!) intermediate, Tensor(b!) q, Tensor(c!) scale_backing) -> ()");
+  m.def("run_mode(Tensor input, Tensor(a!) intermediate, Tensor(b!) q, Tensor(c!) scale_backing, str mode) -> ()");
+}
+TORCH_LIBRARY_IMPL(bindahead_fusion14, CUDA, m) {
+  m.impl("prepare", &prepare);
+  m.impl("run", &run);
+  m.impl("run_mode", &run_mode);
+}

@@ -1,0 +1,126 @@
+{
+  "schema": "bindahead-source-fusion-v1",
+  "name": "gelu_tanh",
+  "development": false,
+  "producer_policy": {
+    "translation_unit": "precise",
+    "fast_math": false,
+    "fmad": true
+  },
+  "consumer": {
+    "path": "consumer/group128.cu",
+    "sha256": "92cc7848a4983600846f98dddb53ad3e022d07fcccc9c83eda07a9ed44184d67",
+    "kind": "qualified_bf16_group128_fp8_packed_u32_redux"
+  },
+  "producer": {
+    "functions": [
+      {
+        "path": "vendor/vllm/cuda_vec_utils.cuh",
+        "sha256": "318ef92e7388b9ae7c402393c11864d4ee0d30d28a5ca265bd9076bc5497669b",
+        "symbol": "cast_to_float2",
+        "upstream": "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/csrc/cuda_vec_utils.cuh"
+      },
+      {
+        "path": "vendor/vllm/cuda_vec_utils.cuh",
+        "sha256": "318ef92e7388b9ae7c402393c11864d4ee0d30d28a5ca265bd9076bc5497669b",
+        "symbol": "cast_to_packed",
+        "upstream": "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/csrc/cuda_vec_utils.cuh"
+      },
+      {
+        "path": "vendor/vllm/activation_kernels.cu",
+        "sha256": "2b3bbbcf0067d297c1a25f0652b015239c2a926e2b6624ca093db0b8f49aaf31",
+        "symbol": "packed_gelu_tanh_kernel",
+        "upstream": "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/csrc/activation_kernels.cu"
+      },
+      {
+        "path": "vendor/vllm/activation_kernels.cu",
+        "sha256": "2b3bbbcf0067d297c1a25f0652b015239c2a926e2b6624ca093db0b8f49aaf31",
+        "symbol": "packed_compute",
+        "upstream": "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/csrc/activation_kernels.cu"
+      }
+    ],
+    "root": {
+      "symbol": "packed_compute",
+      "function_parameters": [
+        "PACKED_ACT_FN"
+      ],
+      "template": [
+        {
+          "type": "__nv_bfloat162"
+        },
+        {
+          "symbol": "packed_gelu_tanh_kernel",
+          "template": [
+            {
+              "type": "__nv_bfloat162"
+            }
+          ]
+        },
+        {
+          "bool": true
+        },
+        {
+          "bool": false
+        }
+      ],
+      "arguments": [
+        {
+          "input": 0
+        },
+        {
+          "input": 1
+        },
+        {
+          "float": 0
+        },
+        {
+          "float": 1
+        },
+        {
+          "float": 0
+        }
+      ]
+    },
+    "layout": {
+      "fan_in": 2,
+      "kind": "contiguous_row_halves",
+      "row_stride_widths": 2,
+      "column_offsets_widths": [
+        0,
+        1
+      ],
+      "value_type": "__nv_bfloat162",
+      "lanes": 2
+    },
+    "source_witnesses": [
+      {
+        "path": "vendor/vllm/activation_kernels.cu",
+        "sha256": "2b3bbbcf0067d297c1a25f0652b015239c2a926e2b6624ca093db0b8f49aaf31",
+        "role": "layout",
+        "fragments": [
+          "const scalar_t* x_ptr = input + token_idx * 2 * d;",
+          "const scalar_t* y_ptr = x_ptr + d;"
+        ],
+        "scope_symbol": "act_and_mul_kernel"
+      },
+      {
+        "path": "vendor/vllm/activation_kernels.cu",
+        "sha256": "2b3bbbcf0067d297c1a25f0652b015239c2a926e2b6624ca093db0b8f49aaf31",
+        "role": "producer_call",
+        "fragments": [
+          "packed_compute<packed_t, PACKED_ACT_FN, act_first, HAS_CLAMP>(\n                x.elts[j], y.elts[j], limit, alpha, beta)"
+        ],
+        "scope_symbol": "act_and_mul_kernel"
+      },
+      {
+        "path": "vendor/vllm/activation_kernels.cu",
+        "sha256": "2b3bbbcf0067d297c1a25f0652b015239c2a926e2b6624ca093db0b8f49aaf31",
+        "role": "dispatch",
+        "fragments": [
+          "LAUNCH_ACTIVATION_GATE_KERNEL(vllm::gelu_tanh_kernel,\n                                vllm::packed_gelu_tanh_kernel, true, false,\n                                0.0f, 1.0f, 0.0f);"
+        ],
+        "scope_symbol": "gelu_tanh_and_mul"
+      }
+    ]
+  }
+}
